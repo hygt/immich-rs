@@ -1,12 +1,10 @@
 import { defineConfig, devices, PlaywrightTestConfig } from '@playwright/test';
 import dotenv from 'dotenv';
-import { cpus } from 'node:os';
 import { resolve } from 'node:path';
 
 dotenv.config({ quiet: true, path: resolve(import.meta.dirname, '.env') });
 
 export const playwrightHost = process.env.PLAYWRIGHT_HOST ?? '127.0.0.1';
-export const playwrightDbHost = process.env.PLAYWRIGHT_DB_HOST ?? '127.0.0.1';
 export const playwriteBaseUrl = process.env.PLAYWRIGHT_BASE_URL ?? `http://${playwrightHost}:2285`;
 export const playwriteSlowMo = Number.parseInt(process.env.PLAYWRIGHT_SLOW_MO ?? '0');
 export const playwrightDisableWebserver = process.env.PLAYWRIGHT_DISABLE_WEBSERVER;
@@ -27,7 +25,7 @@ const config: PlaywrightTestConfig = {
     },
   },
 
-  workers: process.env.CI ? 4 : Math.round(cpus().length * 0.75),
+  workers: 1,
 
   projects: [
     {
@@ -44,9 +42,8 @@ const config: PlaywrightTestConfig = {
     },
   ],
 
-  /* Run your local dev server before starting the tests */
   webServer: {
-    command: 'docker compose up --build --renew-anon-volumes --force-recreate --remove-orphans',
+    command: 'bash -c "cd ../rust && RESET_DB=1 ./e2e-server.sh"',
     url: 'http://127.0.0.1:2285',
     stdout: 'pipe',
     stderr: 'pipe',

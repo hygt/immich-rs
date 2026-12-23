@@ -56,7 +56,7 @@ describe('/admin/database-backups', () => {
           expect.objectContaining({
             backups: [
               expect.objectContaining({
-                filename: expect.stringMatching(/immich-db-backup-\d{8}T\d{6}-v.*-pg.*\.sql\.gz$/),
+                filename: expect.stringMatching(/immich-db-backup-\d{8}T\d{6}-v.*-turso.*\.sqlite3$/),
                 filesize: expect.any(Number),
               }),
             ],

@@ -1,4 +1,3 @@
-/* eslint-disable unicorn/no-top-level-assignment-in-function */
 import {
   AssetMediaCreateDto,
   AssetMediaResponseDto,
@@ -57,21 +56,26 @@ import {
 import { BrowserContext } from '@playwright/test';
 import { exec, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { mkdtemp } from 'node:fs/promises';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  truncateSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { setTimeout as setAsyncTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { createGzip } from 'node:zlib';
-import pg from 'pg';
 import { io, type Socket } from 'socket.io-client';
 import { loginDto, signupDto } from 'src/fixtures.js';
 import { makeRandomImage } from 'src/generators.js';
 import request from 'supertest';
-import { playwrightDbHost, playwrightHost, playwriteBaseUrl } from '../playwright.config';
+import { playwrightHost, playwriteBaseUrl } from '../playwright.config';
 
 export type { Emitter } from '@socket.io/component-emitter';
 
@@ -81,28 +85,46 @@ type WaitOptions = { event: EventType; id?: string; total?: number; timeout?: nu
 type AdminSetupOptions = { onboarding?: boolean };
 type FileData = { bytes?: Buffer; filename: string };
 
-const dbUrl = `postgres://postgres:postgres@${playwrightDbHost}:5435/immich`;
 export const baseUrl = playwriteBaseUrl;
 export const shareUrl = `${baseUrl}/share`;
 export const app = `${baseUrl}/api`;
 // TODO move test assets into e2e/assets
 export const testAssetDir = resolve(import.meta.dirname, '../test-assets');
 export const testAssetDirInternal = '/test-assets';
+const rustMediaRoot = process.env.IMMICH_E2E_MEDIA_ROOT ?? resolve(import.meta.dirname, '../../rust/data');
+const localPath = (path: string) => {
+  if (path === '/data') {
+    return rustMediaRoot;
+  }
+  if (path.startsWith('/data/')) {
+    return resolve(rustMediaRoot, path.slice('/data/'.length));
+  }
+  return path;
+};
 export const tempDir = tmpdir();
 export const asBearerAuth = (accessToken: string) => ({ Authorization: `Bearer ${accessToken}` });
 export const asKeyAuth = (key: string) => ({ 'x-api-key': key });
-export const immichCli = (args: string[]) =>
-  executeCommand('pnpm', ['exec', 'immich', '-d', `/${tempDir}/immich/`, ...args], { cwd: '../packages/cli' }).promise;
-export const dockerExec = (args: string[]) =>
-  executeCommand('docker', ['exec', '-i', 'immich-e2e-server', '/bin/bash', '-c', args.join(' ')]);
-export const immichAdmin = (args: string[]) => dockerExec([`immich-admin ${args.join(' ')}`]);
+export const immichAdmin = (args: string[]) => {
+  const binary = resolve(import.meta.dirname, '../../rust/target/debug/immich-admin');
+  return executeCommand(binary, args, {
+    env: {
+      IMMICH_DATABASE_PATH: process.env.IMMICH_DATABASE_PATH ?? '/tmp/immich-e2e.db',
+      IMMICH_MEDIA_LOCATION: process.env.IMMICH_MEDIA_LOCATION ?? '/tmp/immich-e2e-media',
+      IMMICH_CONFIG_MACHINE_LEARNING_ENABLED: 'false',
+    },
+  });
+};
 export const specialCharStrings = ["'", '"', ',', '{', '}', '*'];
 export const TEN_TIMES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
-const executeCommand = (command: string, args: string[], options?: { cwd?: string }) => {
+const executeCommand = (command: string, args: string[], options?: { cwd?: string; env?: Record<string, string> }) => {
   let _resolve: (value: CommandResponse) => void;
   const promise = new Promise<CommandResponse>((resolve) => (_resolve = resolve));
-  const child = spawn(command, args, { stdio: 'pipe', cwd: options?.cwd });
+  const child = spawn(command, args, {
+    stdio: 'pipe',
+    cwd: options?.cwd,
+    env: options?.env ? { ...process.env, ...options.env } : process.env,
+  });
 
   let stdout = '';
   let stderr = '';
@@ -119,8 +141,6 @@ const executeCommand = (command: string, args: string[], options?: { cwd?: strin
 
   return { promise, child };
 };
-
-let client: pg.Client | null = null;
 
 const events: Record<EventType, Set<string>> = {
   assetHidden: new Set<string>(),
@@ -159,72 +179,17 @@ const onEvent = ({ event, id }: { event: EventType; id: string }) => {
 };
 
 export const utils = {
-  connectDatabase: async () => {
-    if (!client) {
-      client = new pg.Client(dbUrl);
-      client.on('end', () => (client = null));
-      client.on('error', () => (client = null));
-      await client.connect();
-    }
-
-    return client;
-  },
-
-  disconnectDatabase: async () => {
-    if (client) {
-      await client.end();
-    }
-  },
+  connectDatabase: async () => {},
+  disconnectDatabase: async () => {},
 
   resetDatabase: async (tables?: string[]) => {
-    client = await utils.connectDatabase();
-
-    tables ||= [
-      // TODO e2e test for deleting a stack, since it is quite complex
-      'stack',
-      'library',
-      'shared_link',
-      'person',
-      'person_group',
-      'cluster_group',
-      'album',
-      'asset',
-      'asset_face',
-      'activity',
-      'api_key',
-      'session',
-      'user',
-      'system_metadata',
-      'tag',
-      'integrity_report',
-    ];
-
-    const truncateTables = tables.filter((table) => table !== 'system_metadata');
-    const sql: string[] = [];
-
-    if (truncateTables.length > 0) {
-      sql.push(`TRUNCATE "${truncateTables.join('", "')}" CASCADE;`);
-    }
-
-    if (tables.includes('system_metadata')) {
-      sql.push(`DELETE FROM "system_metadata" where "key" NOT IN ('reverse-geocoding-state', 'system-flags');`);
-    }
-
-    const query = sql.join('\n');
-    const maxRetries = 3;
-
-    for (let attempt = 1; attempt <= maxRetries; attempt++) {
-      try {
-        await client.query(query);
-        return;
-      } catch (error: any) {
-        if (error?.code === '40P01' && attempt < maxRetries) {
-          await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
-          continue;
-        }
-        console.error('Failed to reset database', error);
-        throw error;
-      }
+    const response = await fetch(`${baseUrl}/__test/reset-database`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tables }),
+    });
+    if (!response.ok) {
+      throw new Error(`Failed to reset Rust server database: ${response.status} ${await response.text()}`);
     }
   },
 
@@ -438,21 +403,15 @@ export const utils = {
   },
 
   createFace: async ({ assetId, personGroupId }: { assetId: string; personGroupId: string }) => {
-    if (!client) {
-      return;
-    }
-
-    await client.query('INSERT INTO asset_face ("assetId", "personGroupId") VALUES ($1, $2)', [assetId, personGroupId]);
+    await fetch(`${baseUrl}/__test/faces`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ assetId, personGroupId }),
+    });
   },
 
   setPersonThumbnail: async (personId: string) => {
-    if (!client) {
-      return;
-    }
-
-    await client.query(`UPDATE "person" set "thumbnailPath" = '/my/awesome/thumbnail.jpg' where "personGroupId" = $1`, [
-      personId,
-    ]);
+    await fetch(`${baseUrl}/__test/people/${personId}/thumbnail`, { method: 'POST' });
   },
 
   createSharedLink: (accessToken: string, dto: SharedLinkCreateDto) =>
@@ -570,51 +529,60 @@ export const utils = {
   },
 
   putFile(source: string, dest: string) {
-    return executeCommand('docker', ['cp', source, `immich-e2e-server:${dest}`]).promise;
+    const target = localPath(dest);
+    mkdirSync(dirname(target), { recursive: true });
+    cpSync(source, target);
+    return Promise.resolve({ stdout: '', stderr: '', exitCode: 0 });
   },
 
   async putTextFile(contents: string, dest: string) {
-    const dir = await mkdtemp(join(tmpdir(), 'test-'));
-    const fn = join(dir, 'file');
-    await pipeline(Readable.from(contents), createWriteStream(fn));
-    return executeCommand('docker', ['cp', fn, `immich-e2e-server:${dest}`]).promise;
+    const target = localPath(dest);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, contents);
+    return { stdout: '', stderr: '', exitCode: 0 };
   },
 
   async move(source: string, dest: string) {
-    return executeCommand('docker', ['exec', 'immich-e2e-server', 'mv', source, dest]).promise;
+    const from = localPath(source);
+    const to = localPath(dest);
+    mkdirSync(dirname(to), { recursive: true });
+    renameSync(from, to);
+    return { stdout: '', stderr: '', exitCode: 0 };
   },
 
   async copyFolder(source: string, dest: string) {
-    return executeCommand('docker', ['exec', 'immich-e2e-server', 'cp', '-r', source, dest]).promise;
+    cpSync(localPath(source), localPath(dest), { recursive: true });
+    return { stdout: '', stderr: '', exitCode: 0 };
   },
 
   async deleteFile(path: string) {
-    return executeCommand('docker', ['exec', 'immich-e2e-server', 'rm', path]).promise;
+    rmSync(localPath(path), { force: true, recursive: true });
+    return { stdout: '', stderr: '', exitCode: 0 };
   },
 
   async deleteFolder(path: string) {
-    return executeCommand('docker', ['exec', 'immich-e2e-server', 'rm', '-r', path]).promise;
+    rmSync(localPath(path), { force: true, recursive: true });
+    return { stdout: '', stderr: '', exitCode: 0 };
   },
 
   async truncateFolder(path: string) {
-    return executeCommand('docker', [
-      'exec',
-      'immich-e2e-server',
-      'find',
-      path,
-      '-type',
-      'f',
-      '-exec',
-      'truncate',
-      '-s',
-      '1',
-      '{}',
-      ';',
-    ]).promise;
+    const walk = (directory: string) => {
+      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        const full = join(directory, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+        } else if (entry.isFile() && statSync(full).size > 1) {
+          truncateSync(full, 1);
+        }
+      }
+    };
+    walk(localPath(path));
+    return { stdout: '', stderr: '', exitCode: 0 };
   },
 
   async mkFolder(path: string) {
-    return executeCommand('docker', ['exec', 'immich-e2e-server', 'mkdir', '-p', path]).promise;
+    mkdirSync(localPath(path), { recursive: true });
+    return { stdout: '', stderr: '', exitCode: 0 };
   },
 
   createBackup: async (accessToken: string) => {
@@ -640,16 +608,9 @@ export const utils = {
   },
 
   prepareTestBackup: async (generate: 'empty' | 'corrupted') => {
-    const dir = await mkdtemp(join(tmpdir(), 'test-'));
-    const fn = join(dir, 'file');
-
-    const sql = Readable.from(generate === 'corrupted' ? 'IM CORRUPTED;' : 'SELECT 1;');
-    const gzip = createGzip();
-    const writeStream = createWriteStream(fn);
-    await pipeline(sql, gzip, writeStream);
-
-    await executeCommand('docker', ['cp', fn, `immich-e2e-server:/data/backups/development-${generate}.sql.gz`])
-      .promise;
+    const target = localPath(`/data/backups/development-${generate}.sql.gz`);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, generate === 'corrupted' ? 'IM CORRUPTED' : '');
   },
 
   resetAdminConfig: async (accessToken: string) => {
@@ -684,12 +645,6 @@ export const utils = {
       clearTimeout(timeout);
       resolve();
     });
-  },
-
-  cliLogin: async (accessToken: string) => {
-    const { secret } = await utils.createApiKey(accessToken, [Permission.All]);
-    await immichCli(['login', app, secret]);
-    return secret;
   },
 
   scan: async (accessToken: string, id: string) => {

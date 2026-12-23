@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/immich-server", "crates/immich-ml", "crates/immich-contract-check", "crates/immich-migrate-pg", "crates/immich-loadtest"]
+
+[workspace.package]
+version = "4.0.0-rc.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[profile.dev]
+debug = 1
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

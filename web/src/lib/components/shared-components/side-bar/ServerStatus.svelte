@@ -21,7 +21,7 @@
   const info = $derived(queries.about.data);
   const versions = $derived(queries.history.data ?? []);
   let isMain = $derived(info?.sourceRef === 'main' && info.repository === 'immich-app/immich');
-  let version = $derived($serverVersion ? semverToName($serverVersion) : null);
+  let version = $derived(info?.version ?? ($serverVersion ? semverToName($serverVersion) : null));
 
   const getReleaseInfo = (release?: ReleaseEventV1) => {
     if (!release || !release?.isAvailable || !authManager.user.isAdmin) {
@@ -64,10 +64,9 @@
         class="flex place-content-center place-items-center gap-1 dark:text-immich-gray"
       >
         {#if isMain}
-          <Icon icon={mdiAlert} size="1.5em" color="#ffcc4d" /> {info?.sourceRef}
-        {:else}
-          {version}
+          <Icon icon={mdiAlert} size="1.5em" color="#ffcc4d" />
         {/if}
+        {version}
       </button>
     {:else}
       <p class="text-red-500">{$t('unknown')}</p>

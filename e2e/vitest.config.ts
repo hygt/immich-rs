@@ -1,14 +1,13 @@
 import { defineConfig } from 'vitest/config';
 
-const skipDockerSetup = process.env.VITEST_DISABLE_DOCKER_SETUP === 'true';
+const skipServerSetup = process.env.VITEST_DISABLE_SERVER_SETUP === 'true';
 
-// skip `docker compose up` if `make e2e` was already run or if VITEST_DISABLE_DOCKER_SETUP is set
 const globalSetup: string[] = [];
-if (!skipDockerSetup) {
+if (!skipServerSetup) {
   try {
     await fetch('http://127.0.0.1:2285/api/server/ping');
   } catch {
-    globalSetup.push('src/docker-compose.ts');
+    globalSetup.push('src/rust-server.ts');
   }
 }
 

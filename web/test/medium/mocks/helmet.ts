@@ -2,8 +2,8 @@ import helmet, { type HelmetOptions } from 'helmet';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
-import helmetOptions from '../../../../server/helmet.json' with { type: 'json' };
-import { applyCspHashes } from '../../../../server/src/utils/helmet.ts';
+import { applyCspHashes } from './helmet-utils.ts';
+import helmetOptions from './helmet.json' with { type: 'json' };
 
 const cspManifestFile = path.resolve(import.meta.dirname, '../../../build/.csp.json');
 

@@ -1,0 +1,297 @@
+name: Rust Server CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'rust/**'
+      - 'e2e/**'
+      - 'web/**'
+      - 'packages/sdk/**'
+      - 'i18n/**'
+      - 'open-api/**'
+      - '.github/workflows/rust.yml'
+  push:
+    branches: [main, 'release/*']
+    paths:
+      - 'rust/**'
+      - 'e2e/**'
+      - 'web/**'
+      - 'packages/sdk/**'
+      - 'i18n/**'
+      - 'open-api/**'
+      - '.github/workflows/rust.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+      - name: Rust dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config ffmpeg curl unzip
+      - name: Fetch geodata
+        working-directory: rust
+        run: ./fetch-geodata.sh
+      - name: Build workspace
+        working-directory: rust
+        run: |
+          cargo check --workspace
+          cargo build -p immich-server --bins -p immich-ml --bin immich-ml -p immich-migrate-pg --bin immich-migrate-pg -p immich-loadtest
+      - name: OpenAPI route contract check
+        working-directory: rust
+        run: ./check-openapi.sh
+      - name: Runtime OpenAPI response contract
+        working-directory: rust
+        run: ./contract-runtime.py
+      - name: Security, auth, metrics, and path traversal checks
+        working-directory: rust
+        run: ./security-check.py
+      - name: Search index and unaccent parity
+        working-directory: rust
+        run: ./search-parity.py
+      - name: Metadata extraction parity
+        working-directory: rust
+        run: ./metadata-parity.py
+      - name: Original-only video playback check
+        working-directory: rust
+        run: ./video-playback-check.py
+      - name: ML offline cache and model switch check
+        working-directory: rust
+        run: ./ml-cache-check.py
+      - name: Soak and crash recovery
+        working-directory: rust
+        env:
+          SOAK_ASSET_COUNT: 80
+          SOAK_CONCURRENCY: 8
+          SOAK_DURATION: 2
+          SOAK_CRASH_ASSETS: 40
+        run: ./soak-test.sh
+
+  rust-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config ffmpeg curl
+      - name: Setup pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@12.26.0 --activate
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build SDK and Rust server
+        run: |
+          pnpm --filter @immich/sdk build
+          cd rust && cargo build -p immich-server --bins -p immich-loadtest
+      - name: Start Rust server
+        working-directory: rust
+        run: |
+          RESET_DB=1 nohup ./e2e-server.sh > /tmp/rust-server.log 2>&1 &
+          for _ in $(seq 1 80); do
+            curl -fsS http://127.0.0.1:2285/api/server/ping >/dev/null 2>&1 && exit 0
+            sleep 0.5
+          done
+          cat /tmp/rust-server.log
+          exit 1
+      - name: API and admin e2e specs
+        working-directory: e2e
+        env:
+        run: pnpm exec vitest --run src/specs/server/api/*.e2e-spec.ts src/specs/server/immich-admin/*.e2e-spec.ts
+      - name: Maintenance e2e specs
+        working-directory: e2e
+        env:
+        run: pnpm exec vitest --run --config vitest.maintenance.config.ts src/specs/maintenance/server/maintenance.e2e-spec.ts src/specs/maintenance/server/database-backups.e2e-spec.ts
+
+  web-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config ffmpeg curl
+      - name: Setup pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@12.26.0 --activate
+      - name: Install and build workspace
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @immich/sdk build
+          pnpm --filter immich-web build
+          cd rust && cargo build -p immich-server --bins
+      - name: Install Playwright Chromium
+        working-directory: e2e
+        run: pnpm exec playwright install chromium --with-deps
+      - name: Start Rust server
+        working-directory: rust
+        env:
+          IMMICH_GEODATA_DIR: ${{ github.workspace }}/rust/geodata
+        run: |
+          mkdir -p geodata
+          RESET_DB=1 nohup ./e2e-server.sh > /tmp/rust-server.log 2>&1 &
+          for _ in $(seq 1 80); do
+            curl -fsS http://127.0.0.1:2285/api/server/ping >/dev/null 2>&1 && exit 0
+            sleep 0.5
+          done
+          cat /tmp/rust-server.log
+          exit 1
+      - name: Playwright web and maintenance smoke
+        working-directory: e2e
+        env:
+          PLAYWRIGHT_DISABLE_WEBSERVER: '1'
+        run: |
+          pnpm exec playwright test --project=web --reporter=line
+          pnpm exec playwright test --project=maintenance src/specs/maintenance/web/maintenance.e2e-spec.ts src/specs/maintenance/web/database-backups.e2e-spec.ts --reporter=line
+
+  migration-fixture:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: immich
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d immich"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config postgresql-client
+      - name: Build migration, server, and load test binaries
+        working-directory: rust
+        run: cargo build -p immich-migrate-pg -p immich-server --bins -p immich-loadtest
+      - name: Migration fixture and resume checks
+        working-directory: rust
+        env:
+          PG_URL: postgres://postgres:postgres@127.0.0.1:5432/immich
+        run: ./migration-fixture.sh
+      - name: Reliability, crash recovery, and multi-process checks
+        working-directory: rust
+        env:
+          PG_URL: postgres://postgres:postgres@127.0.0.1:5432/immich
+          RELIABILITY_SCALE_ASSETS: 2000
+        run: ./reliability-check.py
+
+  native-install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config ffmpeg curl
+      - name: Setup pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@12.26.0 --activate
+      - name: Build web assets and fetch geodata
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @immich/sdk build
+          pnpm --filter immich-web build
+          ./rust/fetch-geodata.sh
+      - name: Native cargo install and embedded asset smoke
+        env:
+          IMMICH_PREFIX: ${{ runner.temp }}/immich
+        run: |
+          ./rust/install-native.sh --prefix "$IMMICH_PREFIX" --no-systemd --skip-web-build --debug
+          work="$RUNNER_TEMP/immich-run"
+          mkdir -p "$work" "$work/media"
+          cd "$work"
+          env -u IMMICH_WEB_ROOT -u IMMICH_GEODATA_DIR \
+            IMMICH_ENV=testing IMMICH_HOST=127.0.0.1 IMMICH_PORT=22333 \
+            IMMICH_DATABASE_PATH="$work/immich.db" IMMICH_MEDIA_LOCATION="$work/media" \
+            IMMICH_CONFIG_MACHINE_LEARNING_ENABLED=false \
+            "$IMMICH_PREFIX/bin/immich-server" > "$work/server.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 80); do
+            curl -fsS http://127.0.0.1:22333/api/server/ping >/dev/null 2>&1 && break
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:22333/ | grep -q '<!doctype html'
+          curl -fsS http://127.0.0.1:22333/__test/geodata/stats | grep -q '"source":"embedded"'
+          curl -fsS http://127.0.0.1:22333/healthz | grep -q '"ok"'
+          kill "$server_pid"
+          wait "$server_pid" 2>/dev/null || true
+          trap - EXIT
+      - name: Validate systemd unit files
+        run: |
+          mkdir -p "$RUNNER_TEMP/units" "$RUNNER_TEMP/immich-state" "$RUNNER_TEMP/immich-cache"
+          for unit in immich-server.service immich-ml.service; do
+            sed \
+              -e "s#/usr/local/bin#${IMMICH_PREFIX}/bin#g" \
+              -e "s#^User=immich#User=$(id -un)#" \
+              -e "s#^Group=immich#Group=$(id -gn)#" \
+              -e "s#/var/lib/immich#${RUNNER_TEMP}/immich-state#g" \
+              -e "s#/var/cache/immich#${RUNNER_TEMP}/immich-cache#g" \
+              -e '/^StateDirectory=/d' \
+              -e '/^CacheDirectory=/d' \
+              "rust/systemd/$unit" > "$RUNNER_TEMP/units/$unit"
+          done
+          systemd-analyze verify "$RUNNER_TEMP/units/immich-server.service" "$RUNNER_TEMP/units/immich-ml.service"
+        env:
+          IMMICH_PREFIX: ${{ runner.temp }}/immich
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Build runtime image
+        run: docker buildx build --target runtime --build-arg BUILD_ID=ci -f rust/Dockerfile -t immich-server-rust-ci .
+      - name: Smoke test runtime image
+        run: |
+          docker run --rm -d --name immich-rust-ci -p 12283:2283 -e IMMICH_CONFIG_MACHINE_LEARNING_ENABLED=false immich-server-rust-ci
+          for _ in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:12283/api/server/ping && exit 0
+            sleep 0.5
+          done
+          docker logs immich-rust-ci
+          exit 1

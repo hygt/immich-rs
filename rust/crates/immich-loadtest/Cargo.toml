@@ -1,0 +1,13 @@
+[package]
+name = "immich-loadtest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "immich-loadtest"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1.0.157"
+ureq = "3.6.0"

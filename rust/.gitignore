@@ -1,0 +1,7 @@
+/target
+*.db
+*.db-shm
+*.db-wal
+/data
+*.db-tshm
+/private

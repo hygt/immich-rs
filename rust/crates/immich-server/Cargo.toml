@@ -1,0 +1,38 @@
+[package]
+name = "immich-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "immich-server"
+path = "src/main.rs"
+
+[[bin]]
+name = "immich-admin"
+path = "src/bin/immich_admin.rs"
+
+[dependencies]
+axum = { version = "0.8.9", features = ["json", "multipart", "query", "ws"] }
+base64 = "0.22.1"
+bcrypt = "0.19.3"
+chrono = { version = "0.4.46", features = ["serde"] }
+chrono-tz = "0.10.4"
+futures-util = "0.3.31"
+hex = "0.4.3"
+immich-ml = { path = "../immich-ml" }
+image = { version = "0.25.8", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+jxl-oxide = { version = "0.12.2", default-features = false }
+nom-exif = { version = "3.8.0", features = ["serde", "tokio-fs"] }
+rawler = { version = "0.8.0", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha1 = "0.10.6"
+sha2 = "0.10.9"
+tokio = { version = "1.55.0", features = ["full"] }
+tower-http = { version = "0.7.1", features = ["cors", "trace"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+turso = "0.9.0-pre.10"
+tzf-rs = { version = "2.3.1", default-features = false, features = ["bundled"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
